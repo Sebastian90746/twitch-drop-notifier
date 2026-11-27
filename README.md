@@ -90,9 +90,20 @@ docker compose up -d
 
 ### 5. Open the web UI
 
+The UI has no login and its Config page includes your SMTP password, so `docker-compose.yml` binds it to `127.0.0.1` only — not the whole LAN. **Note:** Docker's port publishing bypasses UFW/firewall rules by inserting its own iptables/nftables rules, so a plain `"8080:8080"` binding would expose the UI to your whole network regardless of firewall settings; `127.0.0.1:8080:8080` is the actual protection.
+
+On the machine running the container:
+
 ```
 http://localhost:8080
 ```
+
+From another machine, use either:
+
+- **SSH tunnel:** `ssh -L 8080:localhost:8080 user@your-server`, then open `http://localhost:8080` locally
+- **Reverse proxy** (e.g. nginx, Caddy, Traefik) in front of `127.0.0.1:8080`, ideally with its own authentication
+
+Pages:
 
 - **Status** — last check time, next check time, active campaign counts, last error
 - **Config** — edit monitored games, check interval, test mode, email settings
