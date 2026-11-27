@@ -1,6 +1,6 @@
 # Twitch Drop Notifier
 
-A lightweight Docker service that monitors Twitch drop campaigns for your favorite games and sends you an email notification the moment a new campaign goes live.
+A lightweight Docker service that monitors Twitch drop campaigns for your favorite games, sends you an email notification the moment a new campaign goes live, and ships with a small web UI to check status, edit the configuration, and browse drop history.
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Docker](https://img.shields.io/badge/docker-ready-2496ED.svg)
@@ -14,12 +14,13 @@ A lightweight Docker service that monitors Twitch drop campaigns for your favori
 - Sends clean HTML emails with game art, drop rewards, and required watch times
 - Remembers already-notified campaigns — no duplicate emails
 - Configurable check interval
+- Web UI (status, config editor, searchable drop history) — no login required, intended for trusted/local networks
 - Extensible notifier system (Discord, Telegram, etc. can be added easily)
 - No Twitch developer account required
 
 ## How It Works
 
-The service polls the [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops-api) at a configurable interval, filters results by your configured games, and sends an email for any campaign it hasn't seen before. Seen campaign IDs are persisted in a Docker volume so they survive restarts.
+The service polls the [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops-api) at a configurable interval, filters results by your configured games, and sends an email for any campaign it hasn't seen before. Seen campaign IDs and the full drop history are stored in a SQLite database on a Docker volume so they survive restarts.
 
 ## Requirements
 
@@ -50,7 +51,8 @@ games:
   - "Path of Exile 2"
   - "World of Warcraft"
 
-# How often to check for new campaigns (in minutes)
+# How often to check for new campaigns (in minutes).
+# Must be at least 5 minutes if you don't set a DROPS_API_KEY (see below).
 check_interval_minutes: 30
 
 notifications:
@@ -67,19 +69,42 @@ notifications:
 
 > **Gmail users:** You need to create an [App Password](https://myaccount.google.com/apppasswords) (requires 2FA to be enabled). Use this 16-character password as `smtp_password`.
 
-### 3. Start
+Once the service is running, `games`, `check_interval_minutes`, and the email settings can also be edited from the web UI's **Config** page — it writes back to `config.yml` and the running check loop picks up the change at the start of its next cycle, no restart needed.
+
+### 3. (Optional) Add a drops API key
+
+The drops API allows 1 anonymous request every 5 minutes. A free key raises that to 1 request/minute (more on request). Get one at [drops.sunkwi.com/dashboard](https://drops.sunkwi.com/dashboard) (login via Discord/GitHub/Twitch), then:
+
+```bash
+cp .env.example .env
+# edit .env and set DROPS_API_KEY=jdk_...
+```
+
+Without a key the app runs fine anonymously — just keep `check_interval_minutes` at 5 or above.
+
+### 4. Start
 
 ```bash
 docker compose up -d
 ```
 
-### 4. Check logs
+### 5. Open the web UI
+
+```
+http://localhost:8080
+```
+
+- **Status** — last check time, next check time, active campaign counts, last error
+- **Config** — edit monitored games, check interval, test mode, email settings
+- **History** — search/filter every drop ever seen, backed by the SQLite database
+
+### 6. Check logs
 
 ```bash
 docker compose logs -f
 ```
 
-### 5. Stop
+### 7. Stop
 
 ```bash
 docker compose down
@@ -101,14 +126,20 @@ twitch-drop-notifier/
 ├── Dockerfile
 ├── config.yml            # Your configuration (not committed)
 ├── config.yml.example    # Example configuration
+├── .env.example          # Example DROPS_API_KEY file
 └── app/
-    ├── main.py           # Main loop
-    ├── twitch.py         # API client
-    ├── config.py         # Config loader & validation
+    ├── main.py           # Main check loop + web UI startup
+    ├── twitch.py         # Drops API client
+    ├── db.py             # SQLite persistence (seen campaigns + drop history)
+    ├── state.py          # In-memory status shared with the web UI
+    ├── config.py         # Config loader, validation & saving
     ├── email_template.html
-    └── notifiers/
-        ├── base.py       # Abstract notifier base class
-        └── email.py      # Email notifier
+    ├── notifiers/
+    │   ├── base.py       # Abstract notifier base class
+    │   └── email.py      # Email notifier
+    └── web/
+        ├── server.py     # FastAPI app (status, config editor, history)
+        └── templates/    # HTML templates
 ```
 
 ## Adding More Notifiers
@@ -134,7 +165,7 @@ class DiscordNotifier(BaseNotifier):
 
 ## Data Source
 
-Drop campaign data is sourced from the community-maintained [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops-api). This project is not affiliated with Twitch.
+Drop campaign data is sourced from the community-maintained [twitch-drops-api](https://github.com/SunkwiBOT/twitch-drops-api) (`https://drops.sunkwi.com/api/twitch/drops`). This project is not affiliated with Twitch.
 
 ## License
 

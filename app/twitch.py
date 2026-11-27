@@ -1,3 +1,4 @@
+import os
 import requests
 import logging
 import time
@@ -5,91 +6,116 @@ from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
-DROPS_API_URL = "https://twitch-drops-api.sunkwi.com/drops"
-MAX_RETRIES = 3
-RETRY_DELAY = 10  # seconds between retries
+DROPS_API_URL = "https://drops.sunkwi.com/api/twitch/drops"
+MAX_NETWORK_RETRIES = 3
+RETRY_DELAY = 10  # seconds between retries, network errors only (not 429)
 
 
 class TwitchClient:
-    def __init__(self):
-        pass
+    def __init__(self, api_key: str | None = None):
+        self.api_key = api_key or os.environ.get("DROPS_API_KEY")
+        self._etag: str | None = None
+        self._last_data: dict | None = None
 
-    def get_all_active_drops(self, games: list[str] | None) -> list[dict]:
+    def get_active_drops(self) -> list[dict]:
         """
-        Fetches all active drop campaigns.
-        If games is None (test mode), returns all campaigns without filtering.
-        Otherwise filters by the configured game names.
-        Retries on network errors to handle transient DNS/connectivity issues.
+        Fetches all currently active drop campaigns (no game filtering - use
+        filter_by_games() on the result for that). Returns [] if the fetch
+        failed or was rate-limited; callers should just wait for the next
+        scheduled check rather than retrying immediately.
         """
-        all_campaigns = self._fetch_with_retry()
-        if all_campaigns is None:
+        data = self._fetch()
+        if data is None:
             return []
 
+        games = data.get("games", [])
         now = datetime.now(timezone.utc)
         active = []
 
-        for campaign in all_campaigns:
-            start = _parse_dt(campaign.get("startAt"))
-            end = _parse_dt(campaign.get("endAt"))
-
-            if not (start and end and start <= now <= end):
-                continue
-
-            # Filter by game name unless in test mode (games=None)
-            if games is not None:
-                campaign_game = campaign.get("gameDisplayName", "").lower()
-                game_names_lower = [g.lower() for g in games]
-                matched = any(
-                    g in campaign_game or campaign_game in g
-                    for g in game_names_lower
-                )
-                if not matched:
+        for game in games:
+            for campaign in game.get("rewards", []):
+                start = _parse_dt(campaign.get("startAt"))
+                end = _parse_dt(campaign.get("endAt"))
+                if not (start and end and start <= now <= end):
                     continue
 
-            drops = _extract_drops(campaign)
-
-            # Use reward IDs joined as the unique campaign key.
-            # gameId alone is NOT unique across campaigns for the same game —
-            # rewards[].id is the correct per-campaign identifier.
-            reward_ids = [r.get("id", "") for r in campaign.get("rewards", []) if r.get("id")]
-            campaign_id = "|".join(sorted(reward_ids)) if reward_ids else campaign.get("gameId", "")
-
-            active.append({
-                "game": campaign.get("gameDisplayName", "?"),
-                "game_id": campaign.get("gameId", ""),
-                "campaign_id": campaign_id,
-                "name": _build_campaign_name(campaign),
-                "game_box_art_url": campaign.get("gameBoxArtURL", ""),
-                "start_at": campaign.get("startAt"),
-                "ends_at": campaign.get("endAt"),
-                "drops": drops,
-            })
+                active.append({
+                    "game": game.get("gameDisplayName", "?"),
+                    "game_id": game.get("gameId", ""),
+                    "campaign_id": campaign.get("id", ""),
+                    "name": _build_campaign_name(campaign),
+                    "game_box_art_url": game.get("gameBoxArtURL", ""),
+                    "start_at": campaign.get("startAt"),
+                    "ends_at": campaign.get("endAt"),
+                    "drops": _extract_drops(campaign),
+                })
 
         return active
 
-    def _fetch_with_retry(self) -> list | None:
-        for attempt in range(1, MAX_RETRIES + 1):
+    def _fetch(self) -> dict | None:
+        headers = {}
+        if self.api_key:
+            headers["X-API-Key"] = self.api_key
+        if self._etag:
+            headers["If-None-Match"] = self._etag
+
+        for attempt in range(1, MAX_NETWORK_RETRIES + 1):
             try:
-                resp = requests.get(DROPS_API_URL, timeout=15)
-                resp.raise_for_status()
-                return resp.json()
-            except Exception as e:
-                if attempt < MAX_RETRIES:
-                    logger.warning(f"Failed to fetch drop campaigns (attempt {attempt}/{MAX_RETRIES}): {e}")
+                resp = requests.get(DROPS_API_URL, headers=headers, timeout=15)
+            except requests.RequestException as e:
+                if attempt < MAX_NETWORK_RETRIES:
+                    logger.warning(f"Network error fetching drops (attempt {attempt}/{MAX_NETWORK_RETRIES}): {e}")
                     logger.info(f"Retrying in {RETRY_DELAY} seconds...")
                     time.sleep(RETRY_DELAY)
-                else:
-                    logger.error(f"Failed to fetch drop campaigns after {MAX_RETRIES} attempts: {e}")
+                    continue
+                logger.error(f"Failed to fetch drop campaigns after {MAX_NETWORK_RETRIES} attempts: {e}")
+                return None
+
+            key_status = resp.headers.get("X-API-Key-Status")
+            if key_status == "invalid":
+                logger.warning("DROPS_API_KEY was rejected by the API and is being treated as anonymous")
+
+            if resp.status_code == 304:
+                logger.debug("Drops API: 304 Not Modified, reusing cached response")
+                return self._last_data
+
+            if resp.status_code == 429:
+                retry_after = resp.headers.get("Retry-After", "unknown")
+                logger.warning(
+                    f"Drops API rate limit hit (429) - Retry-After: {retry_after}s. "
+                    "Skipping this check, not retrying immediately (rejected requests also count against the limit)."
+                )
+                return None
+
+            try:
+                resp.raise_for_status()
+            except requests.HTTPError as e:
+                logger.error(f"Drops API error: {e}")
+                return None
+
+            self._etag = resp.headers.get("ETag")
+            self._last_data = resp.json()
+            return self._last_data
+
         return None
 
 
+def filter_by_games(campaigns: list[dict], games: list[str]) -> list[dict]:
+    """Filters already-fetched active campaigns down to the configured game names."""
+    game_names_lower = [g.lower() for g in games]
+    matched = []
+    for campaign in campaigns:
+        campaign_game = campaign.get("game", "").lower()
+        if any(g in campaign_game or campaign_game in g for g in game_names_lower):
+            matched.append(campaign)
+    return matched
+
+
 def _build_campaign_name(campaign: dict) -> str:
-    rewards = campaign.get("rewards", [])
-    if rewards:
-        name = rewards[0].get("name")
-        if name:
-            return name
-    return f"{campaign.get('gameDisplayName', '?')} Drop Campaign"
+    name = campaign.get("name")
+    if name:
+        return name
+    return f"{campaign.get('game', '?')} Drop Campaign"
 
 
 def _extract_drops(campaign: dict) -> list[dict]:
@@ -99,46 +125,41 @@ def _extract_drops(campaign: dict) -> list[dict]:
 
     Some games reuse the same benefit_id across multiple timeBasedDrops
     (e.g. same item awarded at different watch milestones), so tbd_id is
-    required as a tiebreaker. Combining gameId + tbd_id + benefit_id + startAt
-    gives a guaranteed unique key across all 447 drops in the live dataset.
+    required as a tiebreaker.
     """
     drops = []
-    for reward in campaign.get("rewards", []):
 
-        # Time-based drops (watch X minutes)
-        for tbd in reward.get("timeBasedDrops", []):
-            minutes = tbd.get("requiredMinutesWatched", 0)
-            required_subs = tbd.get("requiredSubs", 0)
-            tbd_id = tbd.get("id", "")
-            for benefit in tbd.get("benefitEdges", []):
-                b = benefit.get("benefit", {})
-                drops.append({
-                    "name": b.get("name", "Unknown Drop"),
-                    "benefit_id": b.get("id", ""),
-                    "tbd_id": tbd_id,
-                    "image_url": b.get("imageAssetURL", ""),
-                    "required_minutes": minutes,
-                    "required_subs": required_subs,
-                    "type": "subscription" if required_subs > 0 else "watch",
-                })
+    for tbd in campaign.get("timeBasedDrops", []):
+        minutes = tbd.get("requiredMinutesWatched", 0)
+        required_subs = tbd.get("requiredSubs", 0)
+        tbd_id = tbd.get("id", "")
+        for benefit in tbd.get("benefitEdges", []):
+            b = benefit.get("benefit", {})
+            drops.append({
+                "name": b.get("name", "Unknown Drop"),
+                "benefit_id": b.get("id", ""),
+                "tbd_id": tbd_id,
+                "image_url": b.get("imageAssetURL", ""),
+                "required_minutes": minutes,
+                "required_subs": required_subs,
+                "type": "subscription" if required_subs > 0 else "watch",
+            })
 
-        # Event-based drops (e.g. sub-only, no watch time)
-        for ebd in reward.get("eventBasedDrops", []):
-            required_subs = ebd.get("requiredSubs", 0)
-            ebd_id = ebd.get("id", "")
-            for benefit in ebd.get("benefitEdges", []):
-                b = benefit.get("benefit", {})
-                drops.append({
-                    "name": b.get("name", "Unknown Drop"),
-                    "benefit_id": b.get("id", ""),
-                    "tbd_id": ebd_id,
-                    "image_url": b.get("imageAssetURL", ""),
-                    "required_minutes": 0,
-                    "required_subs": required_subs,
-                    "type": "subscription" if required_subs > 0 else "event",
-                })
+    for ebd in campaign.get("eventBasedDrops", []):
+        required_subs = ebd.get("requiredSubs", 0)
+        ebd_id = ebd.get("id", "")
+        for benefit in ebd.get("benefitEdges", []):
+            b = benefit.get("benefit", {})
+            drops.append({
+                "name": b.get("name", "Unknown Drop"),
+                "benefit_id": b.get("id", ""),
+                "tbd_id": ebd_id,
+                "image_url": b.get("imageAssetURL", ""),
+                "required_minutes": 0,
+                "required_subs": required_subs,
+                "type": "subscription" if required_subs > 0 else "event",
+            })
 
-    # Sort by watch time ascending, then name ascending
     drops.sort(key=lambda d: (d["required_minutes"], d["name"].lower()))
     return drops
 

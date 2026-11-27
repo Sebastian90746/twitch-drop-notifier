@@ -1,28 +1,14 @@
 import time
-import json
 import logging
-from pathlib import Path
+import threading
+from datetime import datetime, timedelta, timezone
 
+import db
+import state
 from config import load_config
-from twitch import TwitchClient
+from twitch import TwitchClient, filter_by_games
 from notifiers import EmailNotifier
-from drop_log import log_new_drops
-
-STATE_FILE = Path("/data/seen_campaigns.json")
-
-
-def load_state() -> set:
-    if STATE_FILE.exists():
-        try:
-            return set(json.loads(STATE_FILE.read_text()))
-        except Exception:
-            pass
-    return set()
-
-
-def save_state(seen: set):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(list(seen)))
+from web.server import run_server
 
 
 def build_notifiers(config: dict) -> list:
@@ -71,18 +57,15 @@ def check_drops(client: TwitchClient, games: list[str], seen: set, test_mode: bo
     logger = logging.getLogger(__name__)
     logger.info("Fetching all active drop campaigns...")
 
+    all_active = client.get_active_drops()
+
     if test_mode:
-        all_active = client.get_all_active_drops(games=None)
         logger.debug(f"Test mode: received {len(all_active)} total campaigns from API (unfiltered)")
         for campaign in all_active:
             log_campaign_summary(campaign, "TEST")
         return all_active, all_active, seen
 
-    # Always fetch everything for the log
-    all_active = client.get_all_active_drops(games=None)
-    # Filter to configured games for notifications
-    monitored = client.get_all_active_drops(games=games)
-
+    monitored = filter_by_games(all_active, games)
     logger.info(f"Active campaigns total: {len(all_active)} — monitored games: {len(monitored)}")
 
     new_drops = []
@@ -99,50 +82,87 @@ def check_drops(client: TwitchClient, games: list[str], seen: set, test_mode: bo
 
 
 def main():
-    config = load_config()
-    test_mode = config.get("test_mode", False)
-
-    log_level = logging.DEBUG if test_mode else logging.INFO
     logging.basicConfig(
-        level=log_level,
+        level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     logger = logging.getLogger(__name__)
 
-    games = config["games"]
-    configured_interval = config.get("check_interval_minutes", 30)
-    interval = (1 if test_mode else configured_interval) * 60
+    db.init_db()
+    state.update(started_at=state.now_iso())
+
+    config = load_config()
+    web_port = config.get("web_ui_port", 8080)
+    threading.Thread(target=run_server, kwargs={"port": web_port}, daemon=True).start()
+    logger.info(f"Web UI listening on port {web_port}")
 
     client = TwitchClient()
-    notifiers = build_notifiers(config)
-
-    if not notifiers:
-        logger.warning("No notifiers enabled - please check config.yml")
-
-    if test_mode:
-        logger.info("=== Twitch Drop Notifier started [TEST MODE] ===")
-        logger.info("All games with active drops will be returned (game filter ignored)")
-        logger.info("State will not be saved - every run sends notifications")
-        logger.info(f"Configured games (reference only): {', '.join(games)}")
-        logger.info("Check interval forced to: 1 minute")
-        logger.info("Log level forced to: DEBUG")
-    else:
-        logger.info("=== Twitch Drop Notifier started ===")
-        logger.info(f"Monitored games: {', '.join(games)}")
-        logger.info(f"Check interval: {configured_interval} minutes")
-
-    seen = set() if test_mode else load_state()
-    if not test_mode:
-        logger.info(f"Known campaigns from state: {len(seen)}")
+    seen = db.load_seen_ids()
 
     while True:
-        logger.info("--- Starting drop check ---")
-        new_drops, all_active, seen = check_drops(client, games, seen, test_mode)
+        # Re-read config at the start of every cycle so changes made via the
+        # web UI take effect without restarting the process. A bad edit must
+        # not take the whole process down, so fall back to the last good config.
+        new_config = load_config(exit_on_error=False)
+        if new_config is None:
+            logger.error("Reloading config.yml failed - keeping previous settings")
+            state.update(last_error="config.yml is currently invalid - keeping previous settings")
+            time.sleep(30)
+            continue
+        config = new_config
 
-        # Always log all active drops to CSV regardless of game filter
+        test_mode = config.get("test_mode", False)
+        logging.getLogger().setLevel(logging.DEBUG if test_mode else logging.INFO)
+
+        games = config["games"]
+        configured_interval = config.get("check_interval_minutes", 30)
+        interval = (1 if test_mode else configured_interval) * 60
+        notifiers = build_notifiers(config)
+
+        state.update(
+            test_mode=test_mode,
+            check_interval_minutes=configured_interval,
+            monitored_games=games,
+        )
+
+        if not notifiers:
+            logger.warning("No notifiers enabled - please check config.yml")
+
+        if test_mode:
+            logger.info("=== Twitch Drop Notifier [TEST MODE] ===")
+            logger.info("All games with active drops will be returned (game filter ignored)")
+            logger.info("State will not be saved - every run sends notifications")
+            logger.info(f"Configured games (reference only): {', '.join(games)}")
+            logger.info("Check interval forced to: 1 minute")
+            logger.info("Log level forced to: DEBUG")
+            seen_for_check = set()
+        else:
+            logger.info("=== Twitch Drop Notifier ===")
+            logger.info(f"Monitored games: {', '.join(games)}")
+            logger.info(f"Check interval: {configured_interval} minutes")
+            logger.info(f"Known campaigns from state: {len(seen)}")
+            seen_for_check = seen
+
+        logger.info("--- Starting drop check ---")
+        try:
+            new_drops, all_active, seen_for_check = check_drops(client, games, seen_for_check, test_mode)
+            state.update(last_error=None)
+        except Exception as e:
+            logger.error(f"Drop check failed: {e}")
+            state.update(last_error=str(e))
+            new_drops, all_active = [], []
+
         if not test_mode:
-            log_new_drops(all_active)
+            seen = seen_for_check
+            db.log_new_drops(all_active)
+
+        state.update(
+            last_check_at=state.now_iso(),
+            last_all_active_count=len(all_active),
+            last_monitored_count=len(filter_by_games(all_active, games)) if not test_mode else len(all_active),
+            last_new_count=len(new_drops),
+        )
 
         if new_drops:
             logger.info(f"{len(new_drops)} new campaign(s) for monitored games — sending notifications")
@@ -153,12 +173,15 @@ def main():
                 except Exception as e:
                     logger.error(f"Notifier {notifier.name} failed: {e}")
             if not test_mode:
-                save_state(seen)
+                db.mark_seen([c["campaign_id"] for c in new_drops if c.get("campaign_id")])
+                state.update(last_notification_at=state.now_iso())
         else:
             logger.info("No new campaigns for monitored games")
 
         next_check = "1 minute [TEST MODE]" if test_mode else f"{configured_interval} minutes"
         logger.info(f"Next check in {next_check}")
+        next_check_at = datetime.now(timezone.utc) + timedelta(seconds=interval)
+        state.update(next_check_at=next_check_at.isoformat())
         time.sleep(interval)
 
 

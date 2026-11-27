@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+
+{% if status.last_error %}
+<div class="msg error">{{ status.last_error }}</div>
+{% endif %}
+
+<div class="card">
+  <div class="stat-grid">
+    <div class="stat">
+      <div class="value">{{ status.last_all_active_count if status.last_all_active_count is not none else '—' }}</div>
+      <div class="label">Active campaigns (all games)</div>
+    </div>
+    <div class="stat">
+      <div class="value">{{ status.last_monitored_count if status.last_monitored_count is not none else '—' }}</div>
+      <div class="label">Active for monitored games</div>
+    </div>
+    <div class="stat">
+      <div class="value">{{ status.last_new_count if status.last_new_count is not none else '—' }}</div>
+      <div class="label">New in last check</div>
+    </div>
+    <div class="stat">
+      <div class="value">{{ status.check_interval_minutes or '—' }}</div>
+      <div class="label">Check interval (min)</div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <table>
+    <tr><th>Started at</th><td>{{ status.started_at or '—' }}</td></tr>
+    <tr><th>Last check</th><td>{{ status.last_check_at or 'not yet run' }}</td></tr>
+    <tr><th>Next check</th><td>{{ status.next_check_at or '—' }}</td></tr>
+    <tr><th>Last notification sent</th><td>{{ status.last_notification_at or 'none yet' }}</td></tr>
+    <tr><th>Test mode</th><td>{{ 'yes' if status.test_mode else 'no' }}</td></tr>
+    <tr><th>Monitored games</th><td>{{ status.monitored_games | join(', ') if status.monitored_games else '—' }}</td></tr>
+  </table>
+</div>
+
+{% endblock %}

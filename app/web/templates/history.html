@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card">
+  <form method="get" action="/history" class="filters">
+    <div>
+      <label>Game</label>
+      <select name="game">
+        <option value="">All games</option>
+        {% for g in games %}
+        <option value="{{ g }}" {{ 'selected' if g == game }}>{{ g }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label>Type</label>
+      <select name="type">
+        <option value="">All types</option>
+        {% for t in ['watch', 'subscription', 'event'] %}
+        <option value="{{ t }}" {{ 'selected' if t == drop_type }}>{{ t }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label>Search</label>
+      <input type="text" name="q" value="{{ search or '' }}" placeholder="item or campaign name">
+    </div>
+    <div><button type="submit" style="margin-top:0">Filter</button></div>
+  </form>
+</div>
+
+<div class="card">
+  <table>
+    <thead>
+      <tr><th>First seen</th><th>Game</th><th>Campaign</th><th>Item</th><th>Type</th><th>Requirement</th></tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.first_seen }}</td>
+        <td>{{ row.game }}</td>
+        <td>{{ row.campaign }}</td>
+        <td>{{ row.item_name }}</td>
+        <td>{{ row.type }}</td>
+        <td>{{ row.requirement }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6">No entries found.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="pager">
+    {% if page > 1 %}
+    <a href="?game={{ game }}&type={{ drop_type }}&q={{ search or '' }}&page={{ page - 1 }}">&larr; Newer</a>
+    {% else %}<span></span>{% endif %}
+    {% if has_more %}
+    <a href="?game={{ game }}&type={{ drop_type }}&q={{ search or '' }}&page={{ page + 1 }}">Older &rarr;</a>
+    {% endif %}
+  </div>
+</div>
+
+{% endblock %}

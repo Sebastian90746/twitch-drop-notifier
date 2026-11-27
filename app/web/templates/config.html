@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block content %}
+
+{% if saved %}
+<div class="msg ok">Configuration saved. The running check loop picks it up at the start of the next cycle.</div>
+{% endif %}
+{% if errors %}
+<div class="msg error">
+  Could not save configuration:
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<form method="post" action="/config">
+  <div class="card">
+    <label>Games to monitor (one per line, exact Twitch names)</label>
+    <textarea name="games">{{ games_text }}</textarea>
+
+    <div class="row">
+      <input type="checkbox" id="test_mode" name="test_mode" {{ 'checked' if test_mode }}>
+      <label for="test_mode" style="margin:0">Test mode (ignores game filter, 1 min interval, no state saved)</label>
+    </div>
+
+    <label>Check interval (minutes)</label>
+    <input type="number" name="check_interval_minutes" min="1" value="{{ check_interval_minutes }}">
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input type="checkbox" id="email_enabled" name="email_enabled" {{ 'checked' if email.enabled }}>
+      <label for="email_enabled" style="margin:0">Email notifications enabled</label>
+    </div>
+
+    <label>SMTP host</label>
+    <input type="text" name="smtp_host" value="{{ email.smtp_host or '' }}">
+
+    <label>SMTP port</label>
+    <input type="number" name="smtp_port" value="{{ email.smtp_port or 587 }}">
+
+    <label>SMTP user</label>
+    <input type="text" name="smtp_user" value="{{ email.smtp_user or '' }}">
+
+    <label>SMTP password</label>
+    <input type="password" name="smtp_password" value="{{ email.smtp_password or '' }}">
+
+    <label>From address</label>
+    <input type="text" name="from_address" value="{{ email.from_address or '' }}">
+
+    <label>To addresses (one per line)</label>
+    <textarea name="to_addresses">{{ to_addresses_text }}</textarea>
+  </div>
+
+  <button type="submit">Save</button>
+</form>
+
+{% endblock %}

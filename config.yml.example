@@ -4,8 +4,13 @@ games:
   - "Path of Exile 2"
   - "World of Warcraft"
 
-# How often to check for new campaigns (in minutes)
+# How often to check for new campaigns (in minutes).
+# Must be at least 5 minutes if you don't set a DROPS_API_KEY (see README) -
+# the drops API allows only 1 anonymous request every 5 minutes.
 check_interval_minutes: 30
+
+# Port the web UI listens on inside the container (default 8080).
+# web_ui_port: 8080
 
 # Test mode: returns ALL games with active drops (ignores game filter),
 # forces 1 minute interval, enables DEBUG logging, does not save state.
