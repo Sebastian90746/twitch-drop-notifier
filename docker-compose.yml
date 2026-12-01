@@ -1,22 +1,17 @@
+# Development: builds the image locally. For deployment see compose.example.yml.
 services:
   twitch-drop-notifier:
     build: .
     container_name: twitch-drop-notifier
     restart: unless-stopped
     ports:
-      # Bound to localhost only: Docker's port publishing inserts its own
-      # iptables/nftables rules and bypasses UFW, so without this the UI
-      # (config editor incl. SMTP password) would be reachable from the
-      # whole LAN regardless of firewall rules. Access via SSH tunnel or
-      # a reverse proxy instead - see README.
+      # Localhost only: published Docker ports bypass UFW.
       - "127.0.0.1:8080:8080"
     environment:
       - DROPS_API_KEY=${DROPS_API_KEY:-}
+      - WEB_UI_USER=${WEB_UI_USER:-}
+      - WEB_UI_PASSWORD=${WEB_UI_PASSWORD:-}
     volumes:
-      - type: bind
-        source: ./config.yml
-        target: /config/config.yml
-        # Not read-only anymore: the web UI's config editor writes changes back to this file.
       - drop-notifier-data:/data
 
 volumes:

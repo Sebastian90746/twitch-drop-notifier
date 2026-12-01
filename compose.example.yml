@@ -1,0 +1,27 @@
+# Deployment: copy to compose.yml in a stack folder outside the repository.
+name: twitch-drop-notifier
+
+services:
+  twitch-drop-notifier:
+    image: sebastian90746/twitch-drop-notifier:latest
+    container_name: twitch-drop-notifier
+    restart: unless-stopped
+    environment:
+      # All optional, read from a .env file next to this file.
+      - DROPS_API_KEY=${DROPS_API_KEY:-}
+      - WEB_UI_USER=${WEB_UI_USER:-}
+      - WEB_UI_PASSWORD=${WEB_UI_PASSWORD:-}
+    volumes:
+      - drop-notifier-data:/data
+      # Only for the first start when upgrading from a config.yml installation:
+      # - ./config.yml:/config/config.yml:ro
+    networks:
+      - proxy
+
+volumes:
+  drop-notifier-data:
+
+networks:
+  # Replace "proxy" with the name of your reverse proxy's network.
+  proxy:
+    external: true
