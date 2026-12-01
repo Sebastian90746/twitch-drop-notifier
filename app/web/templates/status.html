@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
 
+{% if status.config_errors %}
+<div class="msg error">
+  <a href="/config">Bitte Konfiguration in der Web-UI vervollständigen</a>
+  <ul>{% for e in status.config_errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
 {% if status.last_error %}
 <div class="msg error">{{ status.last_error }}</div>
 {% endif %}

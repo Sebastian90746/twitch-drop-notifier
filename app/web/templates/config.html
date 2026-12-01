@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
 
-{% if saved %}
-<div class="msg ok">Configuration saved. The running check loop picks it up at the start of the next cycle.</div>
+{% if message %}
+<div class="msg ok">{{ message }} The running check loop picks it up at the start of the next cycle.</div>
 {% endif %}
 {% if errors %}
 <div class="msg error">
-  Could not save configuration:
+  Configuration was not saved:
   <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
 </div>
 {% endif %}
@@ -26,6 +26,23 @@
   </div>
 
   <div class="card">
+    <label>Drops API key (optional)</label>
+    {% if api_key_from_env %}
+    <input type="password" disabled placeholder="•••••••• (per Umgebung gesetzt)">
+    <div class="hint">per Umgebung gesetzt – DROPS_API_KEY overrides the key stored here.</div>
+    {% else %}
+    <input type="password" name="drops_api_key" autocomplete="new-password"
+      placeholder="{{ '•••••••• (saved – leave empty to keep)' if has_api_key else 'jdk_...' }}">
+    {% if has_api_key %}
+    <div class="row">
+      <input type="checkbox" id="clear_api_key" name="clear_api_key">
+      <label for="clear_api_key" style="margin:0">Remove the saved key</label>
+    </div>
+    {% endif %}
+    {% endif %}
+  </div>
+
+  <div class="card">
     <div class="row">
       <input type="checkbox" id="email_enabled" name="email_enabled" {{ 'checked' if email.enabled }}>
       <label for="email_enabled" style="margin:0">Email notifications enabled</label>
@@ -35,13 +52,14 @@
     <input type="text" name="smtp_host" value="{{ email.smtp_host or '' }}">
 
     <label>SMTP port</label>
-    <input type="number" name="smtp_port" value="{{ email.smtp_port or 587 }}">
+    <input type="number" name="smtp_port" value="{{ email.smtp_port }}">
 
     <label>SMTP user</label>
     <input type="text" name="smtp_user" value="{{ email.smtp_user or '' }}">
 
     <label>SMTP password</label>
-    <input type="password" name="smtp_password" value="{{ email.smtp_password or '' }}">
+    <input type="password" name="smtp_password" autocomplete="new-password"
+      placeholder="{{ '•••••••• (saved – leave empty to keep)' if has_smtp_password else '' }}">
 
     <label>From address</label>
     <input type="text" name="from_address" value="{{ email.from_address or '' }}">
@@ -52,5 +70,18 @@
 
   <button type="submit">Save</button>
 </form>
+
+<div class="card" style="margin-top:1.2rem">
+  <label>Backup</label>
+  <p><a href="/config/export">Export configuration (JSON)</a></p>
+  <div class="hint">The file contains the SMTP password and the stored API key in plain text.</div>
+
+  <form method="post" action="/config/import" enctype="multipart/form-data">
+    <label for="import_file">Import (exported JSON or a legacy config.yml)</label>
+    <input type="file" id="import_file" name="file" accept=".json,.yml,.yaml" required>
+    <div class="hint">Replaces the current configuration. Secrets missing from the file are kept.</div>
+    <button type="submit">Import</button>
+  </form>
+</div>
 
 {% endblock %}

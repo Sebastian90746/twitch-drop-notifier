@@ -14,6 +14,7 @@ _status = {
     "last_new_count": None,
     "last_notification_at": None,
     "last_error": None,
+    "config_errors": [],
 }
 
 

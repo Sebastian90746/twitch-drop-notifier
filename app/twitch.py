@@ -1,4 +1,3 @@
-import os
 import requests
 import logging
 import time
@@ -13,7 +12,7 @@ RETRY_DELAY = 10  # seconds between retries, network errors only (not 429)
 
 class TwitchClient:
     def __init__(self, api_key: str | None = None):
-        self.api_key = api_key or os.environ.get("DROPS_API_KEY")
+        self.api_key = api_key
         self._etag: str | None = None
         self._last_data: dict | None = None
 
@@ -73,7 +72,7 @@ class TwitchClient:
 
             key_status = resp.headers.get("X-API-Key-Status")
             if key_status == "invalid":
-                logger.warning("DROPS_API_KEY was rejected by the API and is being treated as anonymous")
+                logger.warning("The drops API key was rejected by the API and is being treated as anonymous")
 
             if resp.status_code == 304:
                 logger.debug("Drops API: 304 Not Modified, reusing cached response")

@@ -5,10 +5,13 @@ from datetime import datetime, timedelta, timezone
 
 import db
 import state
-from config import load_config
+from config import effective_api_key, load_config, migrate_legacy_yaml, validate_config
 from twitch import TwitchClient, filter_by_games
 from notifiers import EmailNotifier
 from web.server import run_server
+
+CONFIG_INCOMPLETE = "Bitte Konfiguration in der Web-UI vervollständigen"
+CONFIG_RETRY_SECONDS = 10
 
 
 def build_notifiers(config: dict) -> list:
@@ -92,25 +95,31 @@ def main():
     db.init_db()
     state.update(started_at=state.now_iso())
 
-    config = load_config()
-    web_port = config.get("web_ui_port", 8080)
+    migrate_legacy_yaml()
+
+    web_port = load_config()["web_ui_port"]
     threading.Thread(target=run_server, kwargs={"port": web_port}, daemon=True).start()
     logger.info(f"Web UI listening on port {web_port}")
 
     client = TwitchClient()
     seen = db.load_seen_ids()
+    last_config_errors = []
 
     while True:
-        # Re-read config at the start of every cycle so changes made via the
-        # web UI take effect without restarting the process. A bad edit must
-        # not take the whole process down, so fall back to the last good config.
-        new_config = load_config(exit_on_error=False)
-        if new_config is None:
-            logger.error("Reloading config.yml failed - keeping previous settings")
-            state.update(last_error="config.yml is currently invalid - keeping previous settings")
-            time.sleep(30)
+        # Re-read at the start of every cycle so changes made in the web UI
+        # take effect without restarting the process.
+        config = load_config()
+        config_errors = validate_config(config)
+        state.update(config_errors=config_errors)
+        if config_errors:
+            if config_errors != last_config_errors:
+                logger.warning(f"{CONFIG_INCOMPLETE}: {'; '.join(config_errors)}")
+                last_config_errors = config_errors
+            state.update(next_check_at=None)
+            time.sleep(CONFIG_RETRY_SECONDS)
             continue
-        config = new_config
+        last_config_errors = []
+        client.api_key = effective_api_key(config)
 
         test_mode = config.get("test_mode", False)
         logging.getLogger().setLevel(logging.DEBUG if test_mode else logging.INFO)
@@ -127,7 +136,7 @@ def main():
         )
 
         if not notifiers:
-            logger.warning("No notifiers enabled - please check config.yml")
+            logger.warning("No notifiers enabled - please check the configuration in the web UI")
 
         if test_mode:
             logger.info("=== Twitch Drop Notifier [TEST MODE] ===")

@@ -1,5 +1,9 @@
 # User config (contains credentials)
 config.yml
+twitch-drop-notifier-config-*.json
+*.db
+*.db-shm
+*.db-wal
 
 # Python
 __pycache__/
