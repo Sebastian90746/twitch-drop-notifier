@@ -10,6 +10,12 @@ MAX_NETWORK_RETRIES = 3
 RETRY_DELAY = 10  # seconds between retries, network errors only (not 429)
 
 
+class FetchError(Exception):
+    def __init__(self, message: str, retry_after: int = 0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class TwitchClient:
     def __init__(self, api_key: str | None = None):
         self.api_key = api_key
@@ -19,15 +25,11 @@ class TwitchClient:
     def get_active_drops(self) -> list[dict]:
         """
         Fetches all currently active drop campaigns (no game filtering - use
-        filter_by_games() on the result for that). Returns [] if the fetch
-        failed or was rate-limited; callers should just wait for the next
+        filter_by_games() on the result for that). Raises FetchError if the
+        fetch failed or was rate-limited; callers should wait for the next
         scheduled check rather than retrying immediately.
         """
-        data = self._fetch()
-        if data is None:
-            return []
-
-        games = data.get("games", [])
+        games = self._fetch()["games"]
         now = datetime.now(timezone.utc)
         active = []
 
@@ -51,7 +53,7 @@ class TwitchClient:
 
         return active
 
-    def _fetch(self) -> dict | None:
+    def _fetch(self) -> dict:
         headers = {}
         if self.api_key:
             headers["X-API-Key"] = self.api_key
@@ -67,8 +69,7 @@ class TwitchClient:
                     logger.info(f"Retrying in {RETRY_DELAY} seconds...")
                     time.sleep(RETRY_DELAY)
                     continue
-                logger.error(f"Failed to fetch drop campaigns after {MAX_NETWORK_RETRIES} attempts: {e}")
-                return None
+                raise FetchError(f"Drops API not reachable after {MAX_NETWORK_RETRIES} attempts: {e}") from e
 
             key_status = resp.headers.get("X-API-Key-Status")
             if key_status == "invalid":
@@ -79,24 +80,26 @@ class TwitchClient:
                 return self._last_data
 
             if resp.status_code == 429:
-                retry_after = resp.headers.get("Retry-After", "unknown")
-                logger.warning(
-                    f"Drops API rate limit hit (429) - Retry-After: {retry_after}s. "
-                    "Skipping this check, not retrying immediately (rejected requests also count against the limit)."
-                )
-                return None
+                # Rejected requests count against the limit too, so no retry here.
+                header = resp.headers.get("Retry-After", "")
+                retry_after = int(header) if header.isdecimal() else 0
+                raise FetchError(f"Drops API rate limit reached (429), Retry-After: {header or 'unknown'}", retry_after)
 
             try:
                 resp.raise_for_status()
             except requests.HTTPError as e:
-                logger.error(f"Drops API error: {e}")
-                return None
+                raise FetchError(f"Drops API error: {e}") from e
+
+            try:
+                data = resp.json()
+            except ValueError as e:
+                raise FetchError("Drops API returned invalid JSON") from e
+            if not isinstance(data, dict) or not isinstance(data.get("games"), list):
+                raise FetchError("Drops API returned an unexpected format")
 
             self._etag = resp.headers.get("ETag")
-            self._last_data = resp.json()
-            return self._last_data
-
-        return None
+            self._last_data = data
+            return data
 
 
 def filter_by_games(campaigns: list[dict], games: list[str]) -> list[dict]:

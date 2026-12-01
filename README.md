@@ -52,7 +52,7 @@ On the **Config** page, enter your games (exact names as shown on Twitch), the c
 
 > **Gmail users:** Create an [App Password](https://myaccount.google.com/apppasswords) (requires 2FA) and use it as the SMTP password.
 
-> Enter the email settings before or together with the games: campaigns found while no notification channel is enabled count as already notified.
+Campaigns only count as notified once a notification was delivered. If sending fails or no notification channel is enabled, they are reported on a later check.
 
 **Drops API key (optional):** without a key, the API allows 1 request every 5 minutes, so keep the interval at 5 minutes or more. A free key from [drops.sunkwi.com/dashboard](https://drops.sunkwi.com/dashboard) allows 1 request per minute.
 

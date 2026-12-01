@@ -36,6 +36,7 @@
   <table>
     <tr><th>Started at</th><td>{{ status.started_at or '—' }}</td></tr>
     <tr><th>Last check</th><td>{{ status.last_check_at or 'not yet run' }}</td></tr>
+    <tr><th>Last successful check</th><td>{{ status.last_success_at or 'none yet' }}</td></tr>
     <tr><th>Next check</th><td>{{ status.next_check_at or '—' }}</td></tr>
     <tr><th>Last notification sent</th><td>{{ status.last_notification_at or 'none yet' }}</td></tr>
     <tr><th>Test mode</th><td>{{ 'yes' if status.test_mode else 'no' }}</td></tr>

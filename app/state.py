@@ -8,6 +8,7 @@ _status = {
     "check_interval_minutes": None,
     "monitored_games": [],
     "last_check_at": None,
+    "last_success_at": None,
     "next_check_at": None,
     "last_all_active_count": None,
     "last_monitored_count": None,

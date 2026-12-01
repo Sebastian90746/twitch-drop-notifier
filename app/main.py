@@ -6,12 +6,13 @@ from datetime import datetime, timedelta, timezone
 import db
 import state
 from config import effective_api_key, load_config, migrate_legacy_yaml, validate_config
-from twitch import TwitchClient, filter_by_games
+from twitch import FetchError, TwitchClient, filter_by_games
 from notifiers import EmailNotifier
 from web.server import run_server
 
 CONFIG_INCOMPLETE = "Bitte Konfiguration in der Web-UI vervollständigen"
 CONFIG_RETRY_SECONDS = 10
+MAX_RETRY_AFTER_SECONDS = 3600
 
 
 def build_notifiers(config: dict) -> list:
@@ -50,12 +51,12 @@ def log_campaign_summary(campaign: dict, status: str):
         logger.info(f"           • (no drop details available)")
 
 
-def check_drops(client: TwitchClient, games: list[str], seen: set, test_mode: bool) -> tuple[list, list, set]:
+def check_drops(client: TwitchClient, games: list[str], seen: set, test_mode: bool) -> tuple[list, list, list]:
     """
     Returns:
       - new_drops:  campaigns to notify about (filtered by games, not yet seen)
+      - monitored:  all active campaigns of the configured games
       - all_active: all active campaigns regardless of game filter (for logging)
-      - seen:       updated seen set
     """
     logger = logging.getLogger(__name__)
     logger.info("Fetching all active drop campaigns...")
@@ -66,7 +67,7 @@ def check_drops(client: TwitchClient, games: list[str], seen: set, test_mode: bo
         logger.debug(f"Test mode: received {len(all_active)} total campaigns from API (unfiltered)")
         for campaign in all_active:
             log_campaign_summary(campaign, "TEST")
-        return all_active, all_active, seen
+        return all_active, all_active, all_active
 
     monitored = filter_by_games(all_active, games)
     logger.info(f"Active campaigns total: {len(all_active)} — monitored games: {len(monitored)}")
@@ -77,11 +78,70 @@ def check_drops(client: TwitchClient, games: list[str], seen: set, test_mode: bo
         if cid and cid not in seen:
             log_campaign_summary(campaign, "NEW")
             new_drops.append(campaign)
-            seen.add(cid)
         elif cid:
             log_campaign_summary(campaign, "KNOWN")
 
-    return new_drops, all_active, seen
+    return new_drops, monitored, all_active
+
+
+def send_notifications(notifiers: list, new_drops: list[dict]) -> list[str]:
+    """Returns one error message per failed notifier."""
+    logger = logging.getLogger(__name__)
+    errors = []
+    for notifier in notifiers:
+        try:
+            notifier.send(new_drops)
+            logger.debug(f"Notifier '{notifier.name}' completed successfully")
+        except Exception as e:
+            logger.error(f"Notifier {notifier.name} failed: {e}")
+            errors.append(f"{notifier.name} notification failed: {e}")
+    return errors
+
+
+def run_cycle(client: TwitchClient, games: list[str], notifiers: list, seen: set, test_mode: bool) -> int:
+    """Runs one check and updates seen. Returns the seconds the API asked us to wait, if any."""
+    logger = logging.getLogger(__name__)
+    logger.info("--- Starting drop check ---")
+    state.update(last_check_at=state.now_iso())
+    try:
+        new_drops, monitored, all_active = check_drops(client, games, seen, test_mode)
+    except Exception as e:
+        logger.error(f"Drop check failed: {e}")
+        state.update(last_error=f"Last check failed, counts are from the last successful check: {e}")
+        return e.retry_after if isinstance(e, FetchError) else 0
+
+    if not test_mode:
+        db.log_new_drops(all_active)
+
+    state.update(
+        last_error=None,
+        last_success_at=state.now_iso(),
+        last_all_active_count=len(all_active),
+        last_monitored_count=len(monitored),
+        last_new_count=len(new_drops),
+    )
+
+    if not new_drops:
+        logger.info("No new campaigns for monitored games")
+        return 0
+    if not notifiers:
+        logger.warning(f"{len(new_drops)} new campaign(s) not reported - no notifiers enabled")
+        return 0
+
+    logger.info(f"{len(new_drops)} new campaign(s) for monitored games — sending notifications")
+    errors = send_notifications(notifiers, new_drops)
+    if errors:
+        state.update(last_error="; ".join(errors))
+    if len(errors) == len(notifiers):
+        logger.warning("No notification was delivered - trying again on the next check")
+        return 0
+
+    state.update(last_notification_at=state.now_iso())
+    if not test_mode:
+        campaign_ids = [c["campaign_id"] for c in new_drops if c.get("campaign_id")]
+        db.mark_seen(campaign_ids)
+        seen.update(campaign_ids)
+    return 0
 
 
 def main():
@@ -145,50 +205,16 @@ def main():
             logger.info(f"Configured games (reference only): {', '.join(games)}")
             logger.info("Check interval forced to: 1 minute")
             logger.info("Log level forced to: DEBUG")
-            seen_for_check = set()
         else:
             logger.info("=== Twitch Drop Notifier ===")
             logger.info(f"Monitored games: {', '.join(games)}")
             logger.info(f"Check interval: {configured_interval} minutes")
             logger.info(f"Known campaigns from state: {len(seen)}")
-            seen_for_check = seen
 
-        logger.info("--- Starting drop check ---")
-        try:
-            new_drops, all_active, seen_for_check = check_drops(client, games, seen_for_check, test_mode)
-            state.update(last_error=None)
-        except Exception as e:
-            logger.error(f"Drop check failed: {e}")
-            state.update(last_error=str(e))
-            new_drops, all_active = [], []
+        retry_after = run_cycle(client, games, notifiers, seen, test_mode)
+        interval = max(interval, min(retry_after, MAX_RETRY_AFTER_SECONDS))
 
-        if not test_mode:
-            seen = seen_for_check
-            db.log_new_drops(all_active)
-
-        state.update(
-            last_check_at=state.now_iso(),
-            last_all_active_count=len(all_active),
-            last_monitored_count=len(filter_by_games(all_active, games)) if not test_mode else len(all_active),
-            last_new_count=len(new_drops),
-        )
-
-        if new_drops:
-            logger.info(f"{len(new_drops)} new campaign(s) for monitored games — sending notifications")
-            for notifier in notifiers:
-                try:
-                    notifier.send(new_drops)
-                    logger.debug(f"Notifier '{notifier.name}' completed successfully")
-                except Exception as e:
-                    logger.error(f"Notifier {notifier.name} failed: {e}")
-            if not test_mode:
-                db.mark_seen([c["campaign_id"] for c in new_drops if c.get("campaign_id")])
-                state.update(last_notification_at=state.now_iso())
-        else:
-            logger.info("No new campaigns for monitored games")
-
-        next_check = "1 minute [TEST MODE]" if test_mode else f"{configured_interval} minutes"
-        logger.info(f"Next check in {next_check}")
+        logger.info(f"Next check in {_fmt_minutes(-(-interval // 60))}")
         next_check_at = datetime.now(timezone.utc) + timedelta(seconds=interval)
         state.update(next_check_at=next_check_at.isoformat())
         time.sleep(interval)

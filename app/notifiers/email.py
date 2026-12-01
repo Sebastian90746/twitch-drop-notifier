@@ -42,15 +42,12 @@ class EmailNotifier(BaseNotifier):
         msg.attach(MIMEText(text_body, "plain", "utf-8"))
         msg.attach(MIMEText(html_body, "html", "utf-8"))
 
-        try:
-            with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=15) as server:
-                server.starttls()
-                server.login(self.smtp_user, self.smtp_password)
-                server.sendmail(self.from_address,
-                                self.to_addresses, msg.as_string())
-            logger.info(f"Email sent to: {', '.join(self.to_addresses)}")
-        except Exception as e:
-            logger.error(f"Email error: {e}")
+        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=15) as server:
+            server.starttls()
+            server.login(self.smtp_user, self.smtp_password)
+            server.sendmail(self.from_address,
+                            self.to_addresses, msg.as_string())
+        logger.info(f"Email sent to: {', '.join(self.to_addresses)}")
 
     def _build_subject(self, drops: list[dict]) -> str:
         games = list({d["game"] for d in drops})

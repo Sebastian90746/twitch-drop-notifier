@@ -10,7 +10,8 @@ class BaseNotifier(ABC):
     @abstractmethod
     def send(self, drops: list[dict]) -> None:
         """
-        Sends a notification for the given new drops.
+        Sends a notification for the given new drops. Must raise if sending
+        fails, so the campaigns are reported again on the next check.
 
         drops: List of dicts with keys:
           - game: str
